@@ -182,6 +182,25 @@
             margin: 0 auto 10px auto;
         }
 
+        /* ข้อความแจ้งผลการบันทึกขึ้น Google Drive */
+        .drive-status {
+            display: none;
+            width: 297mm;
+            max-width: 100%;
+            margin: 0 auto 10px auto;
+            padding: 8px 12px;
+            border-radius: 6px;
+            font-family: 'Sarabun', sans-serif;
+            font-size: 0.95rem;
+            font-weight: 500;
+            border: 1px solid transparent;
+        }
+        .drive-status.show { display: block; }
+        .drive-status.pending { background: #e7f1ff; color: #084298; border-color: #b6d4fe; }
+        .drive-status.ok      { background: #d1e7dd; color: #0f5132; border-color: #badbcc; }
+        .drive-status.warn    { background: #fff3cd; color: #664d03; border-color: #ffecb5; }
+        .drive-status.error   { background: #f8d7da; color: #842029; border-color: #f5c2c7; }
+
         /* Logo header */
         .logo-cell {
             background-color: #ffffff !important;
@@ -253,10 +272,13 @@
     <button class="btn btn-primary shadow-sm" id="btn-pdf" onclick="saveAsPdf()">🖨️ PDF/พิมพ์</button>
 </div>
 
+<!-- แจ้งผลการบันทึกขึ้น Google Drive (ไม่แสดงในรูป/PDF) -->
+<div id="drive-status" class="drive-status no-print" role="status" aria-live="polite"></div>
+
 <!-- ฟอร์มซ่อนสำหรับอัปโหลดรูปขึ้น Google Drive ผ่าน Apps Script (ใช้ iframe เลี่ยงปัญหา CORS ของ fetch) -->
 <iframe name="drive-upload-frame" style="display:none;"></iframe>
 <form id="drive-upload-form" target="drive-upload-frame" method="POST"
-      action="https://script.google.com/macros/s/AKfycbyY7dic-mSlueHz4Th__q23g_7i6ebX2QXLyiENk0ErjuJu82InAq6w78l4ryMDsKgA/exec"
+      action="https://script.google.com/macros/s/AKfycbxyhta-3ye4WIprf5JED3AXo7q4WtbN8NVE_YV_VGQqmgQjkvvv4bjj2zeqtOV8R8I/exec"
       style="display:none;">
     <input type="hidden" name="imageData" id="drive-upload-imageData">
     <input type="hidden" name="filename" id="drive-upload-filename">
@@ -598,13 +620,71 @@
         return 'ผลัด_' + shift + '_วันที่ทำ_' + dateStr + '.png';
     }
 
+    // ---------- แจ้งผลการบันทึกขึ้น Drive ----------
+    // Apps Script (doPost) ส่งข้อความกลับมาเป็น 'drive-upload|OK:<ชื่อไฟล์>' หรือ 'drive-upload|ERROR:<สาเหตุ>'
+    let driveUpload = null; // { filename, timer, frameLoadedTimer, done }
+
+    function showDriveStatus(kind, text) {
+        const box = document.getElementById('drive-status');
+        if (!box) return;
+        box.className = 'drive-status no-print show ' + kind;
+        box.textContent = text;
+    }
+
+    function finishDriveUpload(kind, text) {
+        if (!driveUpload || driveUpload.done) return;
+        driveUpload.done = true;
+        clearTimeout(driveUpload.timer);
+        clearTimeout(driveUpload.frameLoadedTimer);
+        showDriveStatus(kind, text);
+    }
+
+    window.addEventListener('message', function (e) {
+        if (typeof e.data !== 'string' || e.data.indexOf('drive-upload|') !== 0) return;
+        const origin = e.origin || '';
+        if (!/(\.googleusercontent\.com|script\.google\.com)$/.test(origin)) return;
+        const result = e.data.substring('drive-upload|'.length);
+        if (result.indexOf('OK:') === 0) {
+            finishDriveUpload('ok', '✅ บันทึกขึ้น Google Drive แล้ว: ' + result.substring(3));
+        } else {
+            finishDriveUpload('error', '❌ บันทึกขึ้น Google Drive ไม่สำเร็จ: ' + result.replace(/^ERROR:/, '') +
+                ' — กรุณาแจ้งผู้ดูแลระบบ');
+        }
+    });
+
     function uploadToDrive(dataURL) {
+        const filename = buildDriveFilename();
+        if (driveUpload && !driveUpload.done) {
+            clearTimeout(driveUpload.timer);
+            clearTimeout(driveUpload.frameLoadedTimer);
+        }
+        driveUpload = { filename: filename, done: false, timer: null, frameLoadedTimer: null };
+        const current = driveUpload;
+        showDriveStatus('pending', '⏳ กำลังบันทึกขึ้น Google Drive: ' + filename + ' ...');
+
         try {
+            // ถ้าหน้าตอบกลับโหลดเสร็จแต่ไม่มีข้อความยืนยันภายใน 5 วินาที → แจ้งว่ายืนยันผลไม่ได้
+            const frame = document.querySelector('iframe[name="drive-upload-frame"]');
+            frame.onload = function () {
+                if (current !== driveUpload || current.done) return;
+                clearTimeout(current.frameLoadedTimer);
+                current.frameLoadedTimer = setTimeout(function () {
+                    finishDriveUpload('warn', '⚠️ ส่งรูปไปแล้ว แต่ไม่ได้รับการยืนยันจาก Drive — กรุณาตรวจสอบไฟล์ "' +
+                        filename + '" ในโฟลเดอร์ รายงาน 5ส.');
+                }, 5000);
+            };
+            // ถ้าไม่มีการตอบกลับเลยภายใน 60 วินาที → แจ้งไม่สำเร็จ
+            current.timer = setTimeout(function () {
+                finishDriveUpload('error', '❌ ไม่ได้รับการตอบกลับจาก Google Drive ภายใน 60 วินาที — ' +
+                    'ตรวจสอบอินเทอร์เน็ต แล้วกดบันทึกอีกครั้ง');
+            }, 60000);
+
             document.getElementById('drive-upload-imageData').value = dataURL;
-            document.getElementById('drive-upload-filename').value = buildDriveFilename();
+            document.getElementById('drive-upload-filename').value = filename;
             document.getElementById('drive-upload-form').submit();
         } catch (err) {
             console.error('อัปโหลดขึ้น Google Drive ไม่สำเร็จ:', err);
+            finishDriveUpload('error', '❌ ส่งรูปขึ้น Google Drive ไม่ได้: ' + (err && err.message ? err.message : err));
         }
     }
 
@@ -843,6 +923,8 @@
             printingFromImage = true;
             done();
             captureInProgress = false;
+            // เว้นจังหวะให้การส่งรูปขึ้น Drive เริ่มก่อนหน้าต่างพิมพ์เปิด
+            await new Promise(r => setTimeout(r, 600));
             window.print();
         } catch (err) {
             console.error(err);
