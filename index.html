@@ -200,6 +200,20 @@
         .drive-status.ok      { background: #d1e7dd; color: #0f5132; border-color: #badbcc; }
         .drive-status.warn    { background: #fff3cd; color: #664d03; border-color: #ffecb5; }
         .drive-status.error   { background: #f8d7da; color: #842029; border-color: #f5c2c7; }
+        .drive-status .status-text { vertical-align: middle; }
+        .drive-status .btn-retry {
+            margin-left: 10px;
+            padding: 2px 12px;
+            font-size: 0.9rem;
+            vertical-align: middle;
+        }
+        .form-version {
+            float: left;
+            margin-top: 8px;
+            color: #ced4da;
+            font-family: 'Sarabun', sans-serif;
+            font-size: 0.8rem;
+        }
 
         /* Logo header */
         .logo-cell {
@@ -267,6 +281,7 @@
 <body>
 
 <div class="toolbar text-end no-print">
+    <span class="form-version" id="form-version" title="ถ้าเลขนี้ไม่ตรงกับไฟล์ล่าสุด กรุณาขอไฟล์ใหม่จากผู้ดูแล"></span>
     <button class="btn btn-danger shadow-sm me-2" onclick="clearForm()">🗑️ ล้างข้อมูล</button>
     <button class="btn btn-success shadow-sm me-2" id="btn-save-img" onclick="saveAsImage()">🖼️ โหลดเป็นรูป</button>
     <button class="btn btn-primary shadow-sm" id="btn-pdf" onclick="saveAsPdf()">🖨️ PDF/พิมพ์</button>
@@ -624,11 +639,35 @@
     // Apps Script (doPost) ส่งข้อความกลับมาเป็น 'drive-upload|OK:<ชื่อไฟล์>' หรือ 'drive-upload|ERROR:<สาเหตุ>'
     let driveUpload = null; // { filename, timer, frameLoadedTimer, done }
 
+    // เวอร์ชันของฟอร์ม — เปลี่ยนทุกครั้งที่แจกไฟล์ใหม่ เพื่อให้รู้ว่าใครยังใช้ไฟล์เก่า
+    const FORM_VERSION = 'v2569.11.13';
+
+    // เก็บรูปและชื่อไฟล์ล่าสุดไว้ ใช้กด "ลองส่งใหม่" ได้โดยไม่ต้องกรอกฟอร์มใหม่
+    let lastUpload = null; // { dataURL, filename }
+
     function showDriveStatus(kind, text) {
         const box = document.getElementById('drive-status');
         if (!box) return;
         box.className = 'drive-status no-print show ' + kind;
-        box.textContent = text;
+        box.textContent = '';
+        const span = document.createElement('span');
+        span.className = 'status-text';
+        span.textContent = text;
+        box.appendChild(span);
+        if ((kind === 'error' || kind === 'warn') && lastUpload) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'btn btn-sm btn-outline-dark btn-retry';
+            btn.textContent = '🔄 ลองส่งใหม่';
+            btn.onclick = function () { retryDriveUpload(); };
+            box.appendChild(btn);
+        }
+    }
+
+    function retryDriveUpload() {
+        if (!lastUpload) return;
+        if (driveUpload && !driveUpload.done) return; // กำลังส่งอยู่
+        uploadToDrive(lastUpload.dataURL, lastUpload.filename);
     }
 
     function finishDriveUpload(kind, text) {
@@ -648,12 +687,13 @@
             finishDriveUpload('ok', '✅ บันทึกขึ้น Google Drive แล้ว: ' + result.substring(3));
         } else {
             finishDriveUpload('error', '❌ บันทึกขึ้น Google Drive ไม่สำเร็จ: ' + result.replace(/^ERROR:/, '') +
-                ' — กรุณาแจ้งผู้ดูแลระบบ');
+                ' — กดลองส่งใหม่ ถ้ายังไม่ได้กรุณาแจ้งผู้ดูแลระบบ');
         }
     });
 
-    function uploadToDrive(dataURL) {
-        const filename = buildDriveFilename();
+    function uploadToDrive(dataURL, fixedFilename) {
+        const filename = fixedFilename || buildDriveFilename();
+        lastUpload = { dataURL: dataURL, filename: filename };
         if (driveUpload && !driveUpload.done) {
             clearTimeout(driveUpload.timer);
             clearTimeout(driveUpload.frameLoadedTimer);
@@ -669,14 +709,14 @@
                 if (current !== driveUpload || current.done) return;
                 clearTimeout(current.frameLoadedTimer);
                 current.frameLoadedTimer = setTimeout(function () {
-                    finishDriveUpload('warn', '⚠️ ส่งรูปไปแล้ว แต่ไม่ได้รับการยืนยันจาก Drive — กรุณาตรวจสอบไฟล์ "' +
-                        filename + '" ในโฟลเดอร์ รายงาน 5ส.');
+                    finishDriveUpload('warn', '⚠️ ส่งรูปไปแล้ว แต่ไม่ได้รับการยืนยันจาก Drive — ตรวจสอบไฟล์ "' +
+                        filename + '" ในโฟลเดอร์ รายงาน 5ส. ถ้าไม่พบให้กดลองส่งใหม่');
                 }, 5000);
             };
             // ถ้าไม่มีการตอบกลับเลยภายใน 60 วินาที → แจ้งไม่สำเร็จ
             current.timer = setTimeout(function () {
                 finishDriveUpload('error', '❌ ไม่ได้รับการตอบกลับจาก Google Drive ภายใน 60 วินาที — ' +
-                    'ตรวจสอบอินเทอร์เน็ต แล้วกดบันทึกอีกครั้ง');
+                    'ตรวจสอบอินเทอร์เน็ต แล้วกดลองส่งใหม่');
             }, 60000);
 
             document.getElementById('drive-upload-imageData').value = dataURL;
@@ -1101,6 +1141,8 @@
     });
 
     window.onload = function() {
+        const verEl = document.getElementById('form-version');
+        if (verEl) verEl.textContent = 'ฟอร์มเวอร์ชัน ' + FORM_VERSION;
         const today = getTodayThai();
         populateDateSelect('date-found', today.day, today.month, today.yearBE);
         populateDateSelect('master-date', today.day, today.month, today.yearBE);
