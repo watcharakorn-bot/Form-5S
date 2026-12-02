@@ -10,6 +10,11 @@
     <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@300;400;500;600&display=swap" rel="stylesheet">
     
     <style>
+        /* ไม่ให้เบราว์เซอร์มือถือขยายตัวอักษรเอง */
+        html, body {
+            -webkit-text-size-adjust: 100%;
+            text-size-adjust: 100%;
+        }
         body {
             font-family: 'Sarabun', sans-serif;
             background-color: #525659;
@@ -297,6 +302,7 @@
       style="display:none;">
     <input type="hidden" name="imageData" id="drive-upload-imageData">
     <input type="hidden" name="filename" id="drive-upload-filename">
+    <input type="hidden" name="contentKey" id="drive-upload-key">
 </form>
 
 <form id="reportForm" onsubmit="return false;">
@@ -455,7 +461,7 @@
                     </label>
                 </td>
                 <td class="p-1 align-top">
-                    <textarea class="input-excel w-100 p-1 solution-textarea">1....</textarea>
+                    <textarea class="input-excel w-100 p-1 solution-textarea">1.</textarea>
                 </td>
                 <td class="p-0 align-top">
                     <div class="date-select-group">
@@ -636,11 +642,11 @@
     }
 
     // ---------- แจ้งผลการบันทึกขึ้น Drive ----------
-    // Apps Script (doPost) ส่งข้อความกลับมาเป็น 'drive-upload|OK:<ชื่อไฟล์>' หรือ 'drive-upload|ERROR:<สาเหตุ>'
+    // Apps Script (doPost) ส่งข้อความกลับมาเป็น 'drive-upload|OK:<ชื่อไฟล์>', 'drive-upload|DUP:<ชื่อไฟล์>' (มีไฟล์นี้อยู่แล้ว) หรือ 'drive-upload|ERROR:<สาเหตุ>'
     let driveUpload = null; // { filename, timer, frameLoadedTimer, done }
 
     // เวอร์ชันของฟอร์ม — เปลี่ยนทุกครั้งที่แจกไฟล์ใหม่ เพื่อให้รู้ว่าใครยังใช้ไฟล์เก่า
-    const FORM_VERSION = 'v2569.11.13';
+    const FORM_VERSION = 'v2569.12.02';
 
     // เก็บรูปและชื่อไฟล์ล่าสุดไว้ ใช้กด "ลองส่งใหม่" ได้โดยไม่ต้องกรอกฟอร์มใหม่
     let lastUpload = null; // { dataURL, filename }
@@ -667,7 +673,36 @@
     function retryDriveUpload() {
         if (!lastUpload) return;
         if (driveUpload && !driveUpload.done) return; // กำลังส่งอยู่
-        uploadToDrive(lastUpload.dataURL, lastUpload.filename);
+        uploadToDrive(lastUpload.dataURL, lastUpload.filename, lastUpload.key);
+    }
+
+    // ---------- รหัสเนื้อหาฟอร์ม (ใช้กันไฟล์ซ้ำ) ----------
+    // ข้อมูลทุกช่อง + รูปก่อน/หลังแก้ไข เหมือนเดิม = รหัสเดิม → Apps Script จะไม่บันทึกซ้ำ
+    function hash53(str, seed) {
+        let h1 = 0xdeadbeef ^ seed, h2 = 0x41c6ce57 ^ seed;
+        for (let i = 0; i < str.length; i++) {
+            const ch = str.charCodeAt(i);
+            h1 = Math.imul(h1 ^ ch, 2654435761);
+            h2 = Math.imul(h2 ^ ch, 1597334677);
+        }
+        h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+        h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+        return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16).padStart(14, '0');
+    }
+
+    function formContentKey() {
+        const root = document.getElementById('form-content');
+        const parts = [];
+        root.querySelectorAll('input, select, textarea').forEach(el => {
+            if (el.type === 'file' || el.type === 'hidden') return;
+            parts.push(el.value || '');
+        });
+        ['label-img-before', 'label-img-after'].forEach(id => {
+            const img = document.querySelector('#' + id + ' img');
+            parts.push(img ? img.src : '');
+        });
+        const all = parts.join('\u0001');
+        return hash53(all, 1) + hash53(all, 7);
     }
 
     function finishDriveUpload(kind, text) {
@@ -685,15 +720,19 @@
         const result = e.data.substring('drive-upload|'.length);
         if (result.indexOf('OK:') === 0) {
             finishDriveUpload('ok', '✅ บันทึกขึ้น Google Drive แล้ว: ' + result.substring(3));
+        } else if (result.indexOf('DUP:') === 0) {
+            finishDriveUpload('ok', '✅ รายงานนี้มีใน Google Drive อยู่แล้ว (ไม่บันทึกซ้ำ): ' + result.substring(4));
         } else {
             finishDriveUpload('error', '❌ บันทึกขึ้น Google Drive ไม่สำเร็จ: ' + result.replace(/^ERROR:/, '') +
                 ' — กดลองส่งใหม่ ถ้ายังไม่ได้กรุณาแจ้งผู้ดูแลระบบ');
         }
     });
 
-    function uploadToDrive(dataURL, fixedFilename) {
+    function uploadToDrive(dataURL, fixedFilename, fixedKey) {
         const filename = fixedFilename || buildDriveFilename();
-        lastUpload = { dataURL: dataURL, filename: filename };
+        let key = fixedKey || '';
+        if (!key) { try { key = formContentKey(); } catch (e) { key = ''; } }
+        lastUpload = { dataURL: dataURL, filename: filename, key: key };
         if (driveUpload && !driveUpload.done) {
             clearTimeout(driveUpload.timer);
             clearTimeout(driveUpload.frameLoadedTimer);
@@ -721,6 +760,7 @@
 
             document.getElementById('drive-upload-imageData').value = dataURL;
             document.getElementById('drive-upload-filename').value = filename;
+            document.getElementById('drive-upload-key').value = key;
             document.getElementById('drive-upload-form').submit();
         } catch (err) {
             console.error('อัปโหลดขึ้น Google Drive ไม่สำเร็จ:', err);
@@ -815,6 +855,22 @@
     // - ไม่ล็อกความสูง ให้สูงตามข้อความ → สระล่าง ◌ุ ◌ู และหางตัวอักษรไม่ถูกตัด
     // - ไม่มีลูกศร dropdown
     // - ใส่ค่าแบบ !important เพื่อไม่ให้กฎ CSS เดิมทับ
+    // ขนาดตัวอักษรตามที่แบบฟอร์มกำหนด (ไม่ขึ้นกับการขยายตัวอักษรของเครื่อง)
+    function designFontSize(el, cs) {
+        try {
+            const ref = document.createElement('span');
+            ref.className = el.className;
+            ref.style.cssText = 'position:absolute !important; visibility:hidden !important; display:inline !important;';
+            ref.textContent = 'x';
+            el.parentNode.insertBefore(ref, el);
+            const size = window.getComputedStyle(ref).fontSize;
+            ref.remove();
+            return size || cs.fontSize;
+        } catch (e) {
+            return cs.fontSize;
+        }
+    }
+
     function replaceFieldsWithStatic(root) {
         const fields = root.querySelectorAll('input:not([type]), input[type="text"], input[type="number"], select, textarea');
         const items = [];
@@ -835,15 +891,22 @@
             set('box-sizing', 'border-box');
             set('display', 'block');
             set('flex', '0 0 auto');
-            set('width', cs.width);
-            set('min-height', cs.height);
+            const fsDesign = designFontSize(el, cs);
+            // ช่องชั่วโมง/นาทีกว้างตามขนาดตัวอักษร (2.3em) จึงคำนวณจากขนาดตามแบบ ไม่ใช้ความกว้างของช่องที่ถูกขยาย
+            const emWidth = el.classList.contains('time-select-hour') || el.classList.contains('time-select-minute');
+            set('width', emWidth ? (parseFloat(fsDesign) * 2.3) + 'px' : cs.width);
+            // ความสูงขั้นต่ำ: textarea ใช้ความสูงตามแบบฟอร์ม ส่วนช่องอื่นคำนวณจากขนาดตัวอักษรตามแบบ
+            // (ไม่ใช้ความสูงของช่องกรอกที่อาจถูกขยายบนมือถือ)
+            set('min-height', isTextarea ? cs.height : Math.ceil(parseFloat(fsDesign) * 1.7 + 4) + 'px');
             set('height', 'auto');
             set('margin', '0');
             set('padding', isTextarea
                 ? cs.padding
                 : '2px ' + cs.paddingRight + ' 2px ' + cs.paddingLeft);
             set('font-family', cs.fontFamily);
-            set('font-size', cs.fontSize);
+            // ขนาดตัวอักษร: อ่านจากข้อความธรรมดาที่ใช้ class เดียวกัน ไม่อ่านจากช่องกรอกโดยตรง
+            // เพราะมือถือบางเครื่อง (ตั้งตัวอักษรใหญ่) จะขยายเฉพาะช่องกรอก ทำให้รูปที่แคปตัวใหญ่ผิดขนาด
+            set('font-size', fsDesign);
             set('font-weight', cs.fontWeight);
             set('color', cs.color);
             set('text-align', (cs.textAlign === 'start' || cs.textAlign === '-webkit-auto') ? 'left' : cs.textAlign);
